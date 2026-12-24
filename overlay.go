@@ -1,0 +1,142 @@
+package dotbox
+
+import (
+	"context"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"path"
+
+	"github.com/kytnacode/dotbox/overlayfs"
+)
+
+const (
+	dataOverlayDir              = "overlays"
+	dataOverlayBoxDir           = "upper"
+	dataOverlayBoxWorkDir       = "work_box"
+	dataOverlaySourceDir        = "source"
+	dataOVerlaySourceChangesDir = "source_changes"
+	dataOverlaySourceWorkDir    = "work_source"
+)
+
+// ErrOverlayMount is returned if an [Overlay] failed to mount.
+var ErrOverlayMount = errors.New("could not mount overlay")
+
+// OverlayFolders contains absolute overlay folders path.
+type OverlayFolders struct {
+	// Box path is the upperdir of the box overlay, that is, is where dotfiles changes will be stored.
+	Box string
+
+	// Source is the source overlay mount point, it contains unshadowed access to original dotfiles while
+	// allow modifying it to fulfil app expectations.
+	Source string
+
+	// SourceChanges is the upper directory of the source overlay, that is, the directory where source changes
+	// will be stored.
+	SourceChanges string
+
+	// WorkBox is the working directory for the box overlay.
+	WorkBox string
+
+	// WorkSource is the working directory for the source overlay.
+	WorkSource string
+}
+
+// Overlay contains necessary data to mount and unmount a box overlay.
+type Overlay struct {
+	// targetPath is the path of the dotfiles that will be boxed.
+	targetPath string
+	paths      *Paths
+	folders    *OverlayFolders
+}
+
+// NewOverlay creates a new [Overlay].
+func NewOverlay(paths *Paths, targetPath string) (*Overlay, error) {
+	folders, err := getOverlayDirs(paths.DataDir, targetPath)
+	if err != nil {
+		return nil, err
+	}
+
+	return &Overlay{
+		targetPath: targetPath,
+		paths:      paths,
+		folders:    folders,
+	}, nil
+}
+
+// GetTargetPath returns overlay's target path.
+func (ov *Overlay) GetTargetPath() string {
+	return ov.targetPath
+}
+
+// GetSourcePath returns overlay's source mount path.
+func (ov *Overlay) GetSourcePath() string {
+	return ov.folders.Source
+}
+
+// Mount mounts the given overlay.
+func (ov *Overlay) Mount(ctx context.Context) error {
+	err := overlayfs.MountOverlay(ctx, ov.folders.Source, ov.targetPath, ov.folders.SourceChanges, ov.folders.WorkSource)
+	if err != nil {
+		_ = ov.Unmount(ctx)
+
+		return fmt.Errorf("could not mount overlay: source mount failed: %w", ErrOverlayMount)
+	}
+
+	err = overlayfs.MountOverlay(ctx, ov.targetPath, ov.targetPath, ov.folders.Box, ov.folders.WorkBox)
+	if err != nil {
+		_ = ov.Unmount(ctx)
+
+		return fmt.Errorf("could not mount overlay: box mount failed: %w", ErrOverlayMount)
+	}
+
+	return nil
+}
+
+// Unmount the overlay's mount points. If overlay is not mounted a nil error will be returned.
+func (ov *Overlay) Unmount(ctx context.Context) error {
+	var errs error
+
+	err := overlayfs.Unmount(ctx, ov.folders.Source)
+	if errors.Is(err, overlayfs.ErrNotMountpoint) {
+		err = nil
+	}
+
+	errs = errors.Join(errs, err)
+
+	err = overlayfs.Unmount(ctx, ov.targetPath)
+	if errors.Is(err, overlayfs.ErrNotMountpoint) {
+		err = nil
+	}
+
+	errs = errors.Join(errs, err)
+
+	return errs
+}
+
+func getOverlayDirs(appDataDir, targetPath string) (dirs *OverlayFolders, err error) {
+	overlaysDir := path.Join(appDataDir, dataOverlayDir)
+
+	overlayID := base64.URLEncoding.EncodeToString([]byte(targetPath))
+
+	overlayPath := path.Join(overlaysDir, overlayID)
+
+	boxDir := path.Join(overlayPath, dataOverlayBoxDir)
+	workBoxDir := path.Join(overlayPath, dataOverlayBoxWorkDir)
+	workSourceDir := path.Join(overlayPath, dataOverlaySourceWorkDir)
+	sourceDir := path.Join(overlayPath, dataOverlaySourceDir)
+	sourceChangesDir := path.Join(overlayPath, dataOVerlaySourceChangesDir)
+
+	err = mkdirAllList(0o750, boxDir, workBoxDir, workSourceDir, sourceDir, sourceChangesDir)
+	if err != nil {
+		return nil, fmt.Errorf("could not create overlay directories: %w", err)
+	}
+
+	return &OverlayFolders{
+		Box:           boxDir,
+		Source:        sourceDir,
+		WorkBox:       workBoxDir,
+		WorkSource:    workSourceDir,
+		SourceChanges: sourceChangesDir,
+	}, nil
+}
