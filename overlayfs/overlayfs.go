@@ -78,7 +78,7 @@ func IsMountpoint(ctx context.Context, path string) (bool, error) {
 //
 // This is just a tiny wrapper around fusermount3.
 func Unmount(ctx context.Context, mountpoint string) error {
-	cmd := exec.CommandContext(ctx, "fusermount3", "-u", mountpoint)
+	cmd := exec.CommandContext(ctx, "fusermount3", "-u", mountpoint) //nolint:gosec // sanitization is up to caller.
 
 	err := cmd.Run()
 	if errors.Is(err, exec.ErrNotFound) {
