@@ -1,0 +1,67 @@
+version: "2"
+
+linters:
+  enable:
+    - asasalint
+    - asciicheck
+    - bidichk
+    - bodyclose
+    - canonicalheader
+    - containedctx
+    - durationcheck
+    - embeddedstructfieldcheck
+    - err113
+    - errcheck
+    - errchkjson
+    - errname
+    - errorlint
+    - exptostd
+    - gocheckcompilerdirectives
+    - goconst
+    - gocritic
+    - godoclint
+    - godot
+    - goprintffuncname
+    - gosec
+    - govet
+    - grouper
+    - importas
+    - inamedparam
+    - ineffassign
+    - intrange
+    - iotamixing
+    - lll
+    - loggercheck
+    - makezero
+    - misspell
+    - modernize
+    - nilerr
+    - nilnesserr
+    - nilnil
+    - nlreturn
+    - nosprintfhostport
+    - perfsprint
+    - predeclared
+    - reassign
+    - recvcheck
+    - rowserrcheck
+    - sqlclosecheck
+    - staticcheck
+    - tagalign
+    - unconvert
+    - unused
+    - wastedassign
+    - whitespace
+    - wsl_v5
+
+  exclusions:
+    warn-unused: false
+
+    paths-except:
+      - examples
+
+formatters:
+  enable:
+    - gci
+    - goimports
+    - gofumpt
