@@ -14,7 +14,7 @@ tidy:
 vuln:
     find . -maxdepth 1 -not -name '.*' -not -name 'examples' -type d -print0 \
       | xargs -0 printf -- '%s/... ' \
-      | xargs go tool govulncheck ./.
+      | xargs go tool govulncheck 
 
 # Run tests.
 test:

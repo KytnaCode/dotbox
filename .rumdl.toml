@@ -1,11 +1,5 @@
 [global]
-exclude = [
-  ".git",
-  ".github",
-
-  "LICENSE.md"
-  "CHANGELOG.md",
-]
+exclude = [".git", ".github", "CHANGELOG.md"]
 
 respect-gitignore = true
 
