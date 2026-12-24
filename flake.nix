@@ -10,23 +10,28 @@
     eachSystem = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
   in {
     devShells = eachSystem (pkgs: {
-      default = pkgs.mkShellNoCC {
-        packages = with pkgs; [
-          go # Tool chain.
+      default = let
+        libgit2 = pkgs.callPackage ./nix/libgit2.nix {};
+      in
+        pkgs.mkShell {
+          packages = with pkgs; [
+            go # Tool chain.
 
-          # Linters and formatters.
-          golangci-lint # Format and lint Go code.
-          rumdl # Format Markdown files.
-          mdsf # Lint Markdown codeblocks.
-          doctoc # Generate Markdown TOC.
+            # Linters and formatters.
+            golangci-lint # Format and lint Go code.
+            rumdl # Format Markdown files.
+            mdsf # Lint Markdown codeblocks.
+            doctoc # Generate Markdown TOC.
 
-          fuse-overlayfs
+            fuse-overlayfs
 
-          just # Task runner.
-        ];
+            # C dependencies.
+            pkg-config
+            libgit2
 
-        CGO_ENABLED = 0;
-      };
+            just # Task runner.
+          ];
+        };
     });
   };
 }
