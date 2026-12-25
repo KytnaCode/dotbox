@@ -6,8 +6,14 @@ import (
 	"os"
 	"path"
 	"time"
+	"uuid"
 
 	git "github.com/libgit2/git2go/v34"
+)
+
+const (
+	snapshotTrackRemote = "other"
+	snapshotBranch      = "main"
 )
 
 // ErrNotSnapshot is returned if the given directory doesn't contain a snapshot.
@@ -39,47 +45,18 @@ func ForceCreateSnapshot(target string) (*Snapshot, error) {
 		return nil, fmt.Errorf("could init snapshot repository: %w", err)
 	}
 
-	ind, err := repo.Index()
-	if err != nil {
-		return nil, fmt.Errorf("could not get repository index to add files: %w", err)
-	}
-	defer ind.Free()
-
-	err = ind.AddAll([]string{"."}, git.IndexAddDefault, nil)
-	if err != nil {
-		return nil, fmt.Errorf("could not add files to repository: %w", err)
-	}
-
-	err = ind.Write()
-	if err != nil {
-		return nil, fmt.Errorf("could not write index changes: %w", err)
-	}
-
-	treeID, err := ind.WriteTree()
-	if err != nil {
-		return nil, fmt.Errorf("could not write added files to git tree: %w", err)
-	}
-
-	tree, err := repo.LookupTree(treeID)
-	if err != nil {
-		return nil, fmt.Errorf("could not get git index tree: %w", err)
-	}
-	defer tree.Free()
-
-	sig := &git.Signature{
-		Name:  "dotbox",
-		Email: "dotbox@localhost",
-		When:  time.Now(),
-	}
-
-	_, err = repo.CreateCommit("HEAD", sig, sig, "snapshot", tree)
-	if err != nil {
-		return nil, fmt.Errorf("could not create snapshot commit: %w", err)
-	}
-
-	return &Snapshot{
+	snap := &Snapshot{
 		repo: repo,
-	}, nil
+	}
+
+	err = snap.Commit()
+	if err != nil {
+		err = errors.Join(err, snap.Close())
+
+		return nil, fmt.Errorf("could not commit snapshot: %w", err)
+	}
+
+	return snap, nil
 }
 
 // OpenSnapshot opens a snapshot at the given path. If not snapshot found returns [ErrNotSnapshot]. It treats any
@@ -112,9 +89,206 @@ func OpenOrCreateSnapshot(target string) (*Snapshot, error) {
 	return res, err
 }
 
+// Track sets other snapshot as the tracked one, diff computed with [Snapshot.DiffTracking] will be against that
+// snapshot. If the snapshot `other` was already the tracked one by this snapshot, it will fetch changes from
+// the other. If this snapshot was tracking a different snapshot it will be substituted.
+func (s *Snapshot) Track(other *Snapshot) error {
+	existingRemote, err := s.repo.Remotes.Lookup(snapshotTrackRemote)
+	if gitErr, ok := errors.AsType[*git.GitError](err); ok {
+		if gitErr.Code == git.ErrorCodeNotFound {
+			err = nil
+		} else {
+			return fmt.Errorf("could not check if snapshot was already tracking other: %w", err)
+		}
+	}
+
+	if err != nil {
+		return fmt.Errorf("could not check if snapshot was already tracking other: %w", err)
+	}
+
+	if existingRemote != nil && existingRemote.Url() == other.repo.Path() {
+		return s.fetch(existingRemote)
+	}
+
+	if existingRemote != nil {
+		err = s.repo.Remotes.Delete(snapshotTrackRemote)
+		if err != nil {
+			return fmt.Errorf("could not remove previous tracking snapshot: %w", err)
+		}
+	}
+
+	remote, err := s.repo.Remotes.Create(snapshotTrackRemote, other.repo.Path())
+	if err != nil {
+		return fmt.Errorf("could not track snapshot: %w", err)
+	}
+
+	return s.fetch(remote)
+}
+
+// Commit pendent changes in snapshot's target path.
+func (s *Snapshot) Commit() error {
+	ind, err := s.repo.Index()
+	if err != nil {
+		return fmt.Errorf("could not get repository index to add files: %w", err)
+	}
+	defer ind.Free()
+
+	err = ind.AddAll([]string{"."}, git.IndexAddDefault, nil)
+	if err != nil {
+		return fmt.Errorf("could not add files to repository: %w", err)
+	}
+
+	err = ind.Write()
+	if err != nil {
+		return fmt.Errorf("could not write index changes: %w", err)
+	}
+
+	treeID, err := ind.WriteTree()
+	if err != nil {
+		return fmt.Errorf("could not write added files to git tree: %w", err)
+	}
+
+	tree, err := s.repo.LookupTree(treeID)
+	if err != nil {
+		return fmt.Errorf("could not get git index tree: %w", err)
+	}
+	defer tree.Free()
+
+	parents, err := s.getParents()
+	if err != nil {
+		return err
+	}
+
+	if len(parents) == 1 {
+		defer parents[0].Free()
+	}
+
+	sig := &git.Signature{
+		Name:  "dotbox",
+		Email: "dotbox@localhost",
+		When:  time.Now(),
+	}
+
+	commitMsg := "snapshot-" + uuid.New().String()
+
+	_, err = s.repo.CreateCommit("HEAD", sig, sig, commitMsg, tree, parents...)
+	if err != nil {
+		return fmt.Errorf("could not create snapshot commit: %w", err)
+	}
+
+	return nil
+}
+
+// DiffTracking computes the git diff patch between this snapshot and the tracked one. Set or update the tracked
+// snapshot with [Snapshot.Track].
+func (s *Snapshot) DiffTracking() (patch []byte, err error) {
+	err = s.fetchTracking()
+	if err != nil {
+		return nil, fmt.Errorf("could not fetch tracking snapshot: %w", err)
+	}
+
+	selfTree, err := s.getHeadTree(snapshotBranch)
+	if err != nil {
+		return nil, fmt.Errorf("could not get own snapshot git head: %w", err)
+	}
+
+	otherTree, err := s.getHeadTree(formatRemoteRef(snapshotTrackRemote))
+	if err != nil {
+		return nil, fmt.Errorf("could not get other snapshot git head: %w", err)
+	}
+
+	diff, err := s.repo.DiffTreeToTree(selfTree, otherTree, nil)
+	if err != nil {
+		return nil, fmt.Errorf("could not get snapshots diff: %w", err)
+	}
+
+	patch, err = diff.ToBuf(git.DiffFormatPatch)
+	if err != nil {
+		return nil, fmt.Errorf("could not format diff: %w", err)
+	}
+
+	return patch, nil
+}
+
 // Close frees underlying repository view but doesn't delete its files.
 func (s *Snapshot) Close() error {
 	s.repo.Free()
 
 	return nil
+}
+
+func (s *Snapshot) getHeadTree(ref string) (*git.Tree, error) {
+	branch, err := s.repo.RevparseSingle(ref)
+	if err != nil {
+		return nil, fmt.Errorf("could not parse ref %v: %w", ref, err)
+	}
+
+	cmmt, err := s.repo.LookupCommit(branch.Id())
+	if err != nil {
+		return nil, fmt.Errorf("could not get commit with id %v: %w", branch.Id(), err)
+	}
+
+	tree, err := cmmt.Tree()
+	if err != nil {
+		return nil, fmt.Errorf("could not get commit tree: %w", err)
+	}
+
+	return tree, nil
+}
+
+func formatRemoteRef(remoteName string) string {
+	return "refs/remotes/" + remoteName + "/" + snapshotBranch
+}
+
+func (s *Snapshot) getParents() (parents []*git.Commit, err error) {
+	ref, err := s.repo.Head()
+	if gitErr, ok := errors.AsType[*git.GitError](err); ok {
+		if gitErr.Code == git.ErrorCodeUnbornBranch {
+			return []*git.Commit{}, nil
+		}
+	}
+
+	if err != nil {
+		return nil, fmt.Errorf("could not get parent commit: %w", err)
+	}
+
+	cmmt, err := s.repo.LookupCommit(ref.Target())
+	if err != nil {
+		return nil, fmt.Errorf("could not find head commit: %w", err)
+	}
+
+	return []*git.Commit{cmmt}, nil
+}
+
+func (s *Snapshot) fetch(remote *git.Remote) error {
+	err := remote.Fetch(nil, nil, "")
+	if err != nil {
+		return fmt.Errorf("could not update tracking snapshot: %w", err)
+	}
+
+	return nil
+}
+
+func (s *Snapshot) getOtherRemote() (*git.Remote, error) {
+	remote, err := s.repo.Remotes.Lookup(snapshotTrackRemote)
+	if gitErr, ok := errors.AsType[*git.GitError](err); ok {
+		if gitErr.Code == git.ErrorCodeNotFound {
+			err = nil
+		}
+	}
+
+	if err != nil {
+		return nil, fmt.Errorf("could not get tracking snapshot: %w", err)
+	}
+
+	return remote, err
+}
+
+func (s *Snapshot) fetchTracking() error {
+	remote, err := s.getOtherRemote()
+	if err != nil {
+		return err
+	}
+
+	return s.fetch(remote)
 }
