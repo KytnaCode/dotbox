@@ -32,8 +32,27 @@ func formatOptions(lower, upper, work string) string {
 //
 // This is just a tiny wrapper around `fuse-overlayfs`. It's up to caller to validate and sanitize paths.
 func MountOverlay(ctx context.Context, mountpoint, lower, upper, work string) error {
+	return mountOverlay(ctx, mountpoint, lower, upper, work, nil)
+}
+
+// MountOverlayUser mounts a fuse overlay at the given path with files owned by the given UID.
+//
+// This is just a tiny wrapper around `fuse-overlayfs`. It's up to caller to validate and sanitize paths.
+func MountOverlayUser(ctx context.Context, mountpoint, lower, upper, work string, uid uint) error {
+	return mountOverlay(ctx, mountpoint, lower, upper, work, &uid)
+}
+
+func mountOverlay(ctx context.Context, mountpoint, lower, upper, work string, uid *uint) error {
+	args := []string{"-o", formatOptions(lower, upper, work)}
+
+	if uid != nil {
+		args = append(args, "-o", fmt.Sprintf("squash_to_uid=%v", *uid))
+	}
+
+	args = append(args, mountpoint)
+
 	//nolint:gosec // sanitization is up to caller
-	cmd := exec.CommandContext(ctx, "fuse-overlayfs", "-o", formatOptions(lower, upper, work), mountpoint)
+	cmd := exec.CommandContext(ctx, "fuse-overlayfs", args...)
 
 	err := cmd.Run()
 	if errors.Is(err, exec.ErrNotFound) {
