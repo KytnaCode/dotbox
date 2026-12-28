@@ -4,9 +4,13 @@ go 1.27.4
 
 tool golang.org/x/vuln/cmd/govulncheck
 
-require github.com/libgit2/git2go/v34 v34.0.0
+require (
+	github.com/kytnacode/luaconf v0.3.0
+	github.com/libgit2/git2go/v34 v34.0.0
+)
 
 require (
+	github.com/yuin/gopher-lua v1.1.2 // indirect
 	golang.org/x/crypto v0.0.0-20201203163018-be400aefbc4c // indirect
 	golang.org/x/mod v0.44.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
