@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"os"
 	"path"
 
 	"github.com/kytnacode/dotbox/overlayfs"
@@ -48,6 +49,9 @@ type Overlay struct {
 	targetPath string
 	paths      *Paths
 	folders    *OverlayFolders
+
+	mounted       bool
+	targetSymlink string
 }
 
 // NewOverlay creates a new [Overlay].
@@ -76,25 +80,66 @@ func (ov *Overlay) GetSourcePath() string {
 
 // Mount mounts the given overlay.
 func (ov *Overlay) Mount(ctx context.Context) error {
-	err := overlayfs.MountOverlay(ctx, ov.folders.Source, ov.targetPath, ov.folders.SourceChanges, ov.folders.WorkSource)
+	targetF, err := os.Stat(ov.targetPath)
+	if err != nil {
+		return fmt.Errorf("could not stat overlay target: %w", err)
+	}
+
+	symlinkF, err := os.Lstat(ov.targetPath)
+	if err != nil {
+		return fmt.Errorf("could not stat mountpoint: %w", err)
+	}
+
+	if symlinkF.Mode()&os.ModeSymlink != 0 {
+		ov.targetSymlink, err = os.Readlink(ov.targetPath)
+		if err != nil {
+			return fmt.Errorf("could not follow symlink: %w", err)
+		}
+	}
+
+	targetSource := ov.targetPath
+
+	if ov.targetSymlink != "" {
+		targetSource = ov.targetSymlink
+
+		err = os.Remove(ov.targetPath)
+		if err != nil {
+			return fmt.Errorf("could not remove existing symlink: %w", err)
+		}
+
+		if targetF.IsDir() {
+			err = os.MkdirAll(ov.targetPath, 0o740)
+			if err != nil {
+				return fmt.Errorf("could not make target dir: %w", err)
+			}
+		}
+	}
+
+	err = overlayfs.MountOverlay(ctx, ov.folders.Source, targetSource, ov.folders.SourceChanges, ov.folders.WorkSource)
 	if err != nil {
 		_ = ov.Unmount(ctx)
 
-		return fmt.Errorf("could not mount overlay: source mount failed: %w", ErrOverlayMount)
+		return fmt.Errorf("source mount failed: %w: %w", ErrOverlayMount, err)
 	}
 
-	err = overlayfs.MountOverlay(ctx, ov.targetPath, ov.targetPath, ov.folders.Box, ov.folders.WorkBox)
+	err = overlayfs.MountOverlay(ctx, ov.targetPath, targetSource, ov.folders.Box, ov.folders.WorkBox)
 	if err != nil {
 		_ = ov.Unmount(ctx)
 
-		return fmt.Errorf("could not mount overlay: box mount failed: %w", ErrOverlayMount)
+		return fmt.Errorf("box mount failed: %w: %w", ErrOverlayMount, err)
 	}
+
+	ov.mounted = true
 
 	return nil
 }
 
 // Unmount the overlay's mount points. If overlay is not mounted a nil error will be returned.
 func (ov *Overlay) Unmount(ctx context.Context) error {
+	if !ov.mounted {
+		return nil
+	}
+
 	var errs error
 
 	err := overlayfs.Unmount(ctx, ov.folders.Source)
@@ -110,6 +155,22 @@ func (ov *Overlay) Unmount(ctx context.Context) error {
 	}
 
 	errs = errors.Join(errs, err)
+
+	if ov.targetSymlink != "" {
+		err = os.RemoveAll(ov.targetPath)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("could not remove boxed config: %w", err)
+		}
+
+		err = os.Symlink(ov.targetSymlink, ov.targetPath)
+		if err != nil {
+			return fmt.Errorf("could not restore config symlink: %w", err)
+		}
+
+		ov.targetSymlink = ""
+	}
+
+	ov.mounted = false
 
 	return errs
 }
