@@ -41,3 +41,22 @@ func ReadConfig(configFile string) (config *Config, closeFunc func() error, err 
 
 	return &got, closeFunc, nil
 }
+
+// Inherit creates a new [Box] by taking undefined fields from base box recursively.
+func (b Box) Inherit() *Box {
+	if b.Base == nil {
+		return &b
+	}
+
+	base := b.Base.Inherit()
+
+	if b.Name == "" {
+		b.Name = base.Name
+	}
+
+	if b.FindPath == nil {
+		b.FindPath = base.FindPath
+	}
+
+	return &b
+}
